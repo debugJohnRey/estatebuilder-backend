@@ -64,7 +64,7 @@ The Unity game and the admin dashboard both talk to the **same Bun.js server**. 
 Go to **SQL Editor** in your Supabase dashboard and run this script. It creates all your tables, migrated from SQLite to PostgreSQL.
 
 ```sql
--- Admin table (new)
+-- Admin table
 CREATE TABLE IF NOT EXISTS Admin (
   admin_id      SERIAL PRIMARY KEY,
   username      TEXT UNIQUE NOT NULL,
@@ -72,28 +72,28 @@ CREATE TABLE IF NOT EXISTS Admin (
   created_at    TIMESTAMPTZ DEFAULT now()
 );
 
--- Player table (updated: added username, password_hash)
+-- Player table
 CREATE TABLE IF NOT EXISTS Player (
   player_id     SERIAL PRIMARY KEY,
   username      TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
   name          TEXT,
-  gender        TEXT,
-  cash_balance  NUMERIC DEFAULT 10000,
-  net_worth     NUMERIC DEFAULT 0,
+  gender        TEXT CHECK (gender IN ('male', 'female')),
+  cash_balance  NUMERIC(15, 2) DEFAULT 10000.00,
+  net_worth     NUMERIC(15, 2) DEFAULT 0.00,
   game_day      INTEGER DEFAULT 1,
   created_at    TIMESTAMPTZ DEFAULT now(),
   last_saved_at TIMESTAMPTZ DEFAULT now()
 );
 
--- Property table (unchanged logic, updated types)
+-- Property table
 CREATE TABLE IF NOT EXISTS Property (
   property_id    SERIAL PRIMARY KEY,
-  name           TEXT,
+  name           TEXT NOT NULL,
   description    TEXT,
-  type           TEXT,
-  base_price     NUMERIC,
-  zone           TEXT,
+  type           TEXT CHECK (type IN ('residential', 'commercial', 'industrial', 'land')),
+  base_price     NUMERIC(15, 2) NOT NULL,
+  zone           TEXT CHECK (zone IN ('urban')),
   is_developable BOOLEAN DEFAULT FALSE,
   asset_ref      TEXT,
   image_ref      TEXT
@@ -102,98 +102,109 @@ CREATE TABLE IF NOT EXISTS Property (
 -- PlayerProperty table
 CREATE TABLE IF NOT EXISTS PlayerProperty (
   player_property_id SERIAL PRIMARY KEY,
-  player_id          INTEGER REFERENCES Player(player_id),
-  property_id        INTEGER REFERENCES Property(property_id),
-  purchase_price     NUMERIC,
-  current_value      NUMERIC,
-  status             TEXT DEFAULT 'owned',
-  game_day_purchased INTEGER
+  player_id          INTEGER REFERENCES Player(player_id) ON DELETE CASCADE,
+  property_id        INTEGER REFERENCES Property(property_id) ON DELETE CASCADE,
+  purchase_price     NUMERIC(15, 2) NOT NULL,
+  current_value      NUMERIC(15, 2) NOT NULL,
+  status             TEXT DEFAULT 'owned' CHECK (status IN ('owned', 'sold')),
+  game_day_purchased INTEGER NOT NULL
 );
 
 -- Upgrade table
 CREATE TABLE IF NOT EXISTS Upgrade (
   upgrade_id     SERIAL PRIMARY KEY,
-  name           TEXT,
-  cost           NUMERIC,
-  value_increase NUMERIC,
-  duration_days  INTEGER
+  name           TEXT NOT NULL,
+  cost           NUMERIC(15, 2) NOT NULL,
+  value_increase NUMERIC(15, 2) NOT NULL,
+  duration_days  INTEGER NOT NULL
 );
 
 -- PlayerPropertyUpgrade table
 CREATE TABLE IF NOT EXISTS PlayerPropertyUpgrade (
   id                 SERIAL PRIMARY KEY,
-  player_property_id INTEGER REFERENCES PlayerProperty(player_property_id),
-  upgrade_id         INTEGER REFERENCES Upgrade(upgrade_id),
-  applied_day        INTEGER,
-  complete_day       INTEGER,
+  player_property_id INTEGER REFERENCES PlayerProperty(player_property_id) ON DELETE CASCADE,
+  upgrade_id         INTEGER REFERENCES Upgrade(upgrade_id) ON DELETE CASCADE,
+  applied_day        INTEGER NOT NULL,
+  complete_day       INTEGER NOT NULL,
   is_complete        BOOLEAN DEFAULT FALSE
 );
 
 -- RentContract table
 CREATE TABLE IF NOT EXISTS RentContract (
   rent_id            SERIAL PRIMARY KEY,
-  player_property_id INTEGER REFERENCES PlayerProperty(player_property_id),
-  monthly_rent       NUMERIC,
-  start_day          INTEGER,
-  end_day            INTEGER,
+  player_property_id INTEGER REFERENCES PlayerProperty(player_property_id) ON DELETE CASCADE,
+  monthly_rent       NUMERIC(15, 2) NOT NULL,
+  start_day          INTEGER NOT NULL,
+  end_day            INTEGER NOT NULL,
   is_active          BOOLEAN DEFAULT TRUE
 );
 
 -- Transaction table
 CREATE TABLE IF NOT EXISTS "Transaction" (
   transaction_id     SERIAL PRIMARY KEY,
-  player_property_id INTEGER REFERENCES PlayerProperty(player_property_id),
-  type               TEXT,
-  amount             NUMERIC,
-  game_day           INTEGER
+  player_property_id INTEGER REFERENCES PlayerProperty(player_property_id) ON DELETE SET NULL,
+  type               TEXT CHECK (type IN ('buy', 'sell', 'rent', 'upgrade', 'tax', 'reward')),
+  amount             NUMERIC(15, 2) NOT NULL,
+  game_day           INTEGER NOT NULL
 );
 
 -- Development table
 CREATE TABLE IF NOT EXISTS Development (
   development_id     SERIAL PRIMARY KEY,
-  player_property_id INTEGER REFERENCES PlayerProperty(player_property_id),
-  total_cost         NUMERIC,
-  complete_day       INTEGER,
-  status             TEXT DEFAULT 'in_progress',
-  result_property_id INTEGER REFERENCES Property(property_id)
+  player_property_id INTEGER REFERENCES PlayerProperty(player_property_id) ON DELETE CASCADE,
+  total_cost         NUMERIC(15, 2) NOT NULL,
+  complete_day       INTEGER NOT NULL,
+  status             TEXT DEFAULT 'in_progress' CHECK (status IN ('planned', 'in_progress', 'completed', 'canceled')),
+  result_property_id INTEGER REFERENCES Property(property_id) ON DELETE SET NULL
 );
 
 -- QuizCategory table
 CREATE TABLE IF NOT EXISTS QuizCategory (
   category_id SERIAL PRIMARY KEY,
-  name        TEXT
+  name        TEXT NOT NULL
 );
 
 -- QuizQuestion table
 CREATE TABLE IF NOT EXISTS QuizQuestion (
   question_id        SERIAL PRIMARY KEY,
-  category_id        INTEGER REFERENCES QuizCategory(category_id),
-  question_type      TEXT,
-  question_text      TEXT,
-  difficulty         TEXT,
-  reward_cash        NUMERIC DEFAULT 0,
-  reward_property_id INTEGER REFERENCES Property(property_id),
+  category_id        INTEGER REFERENCES QuizCategory(category_id) ON DELETE CASCADE,
+  question_type      TEXT CHECK (question_type IN ('multiple_choice', 'true_false')),
+  question_text      TEXT NOT NULL,
+  difficulty         TEXT CHECK (difficulty IN ('easy', 'medium', 'hard')),
+  reward_cash        NUMERIC(15, 2) DEFAULT 0.00,
+  reward_property_id INTEGER REFERENCES Property(property_id) ON DELETE SET NULL,
   explanation        TEXT
 );
 
 -- QuizOption table
 CREATE TABLE IF NOT EXISTS QuizOption (
   option_id   SERIAL PRIMARY KEY,
-  question_id INTEGER REFERENCES QuizQuestion(question_id),
-  option_text TEXT,
+  question_id INTEGER REFERENCES QuizQuestion(question_id) ON DELETE CASCADE,
+  option_text TEXT NOT NULL,
   is_correct  BOOLEAN DEFAULT FALSE
 );
 
--- QuizAttempt table (updated: added player_id foreign key)
+-- QuizAttempt table
 CREATE TABLE IF NOT EXISTS QuizAttempt (
   attempt_id         SERIAL PRIMARY KEY,
-  player_id          INTEGER REFERENCES Player(player_id),
-  question_id        INTEGER REFERENCES QuizQuestion(question_id),
-  selected_option_id INTEGER REFERENCES QuizOption(option_id),
-  is_correct         BOOLEAN,
+  player_id          INTEGER REFERENCES Player(player_id) ON DELETE CASCADE,
+  question_id        INTEGER REFERENCES QuizQuestion(question_id) ON DELETE CASCADE,
+  selected_option_id INTEGER REFERENCES QuizOption(option_id) ON DELETE SET NULL,
+  is_correct         BOOLEAN NOT NULL,
   reward_given       BOOLEAN DEFAULT FALSE,
-  game_day           INTEGER
+  game_day           INTEGER NOT NULL
 );
+
+-- Indexes
+CREATE INDEX idx_playerproperty_player_id ON PlayerProperty(player_id);
+CREATE INDEX idx_playerproperty_property_id ON PlayerProperty(property_id);
+CREATE INDEX idx_playerpropertyupgrade_player_property_id ON PlayerPropertyUpgrade(player_property_id);
+CREATE INDEX idx_rentcontract_player_property_id ON RentContract(player_property_id);
+CREATE INDEX idx_transaction_player_property_id ON "Transaction"(player_property_id);
+CREATE INDEX idx_development_player_property_id ON Development(player_property_id);
+CREATE INDEX idx_quizattempt_player_id ON QuizAttempt(player_id);
+CREATE INDEX idx_quizattempt_question_id ON QuizAttempt(question_id);
+CREATE INDEX idx_transaction_game_day ON "Transaction"(game_day);
 ```
 
 ---
@@ -207,19 +218,18 @@ Run this in the SQL Editor to pre-populate Properties and a default admin accoun
 ```sql
 -- Seed Properties
 INSERT INTO Property (name, description, type, base_price, zone, is_developable, asset_ref, image_ref) VALUES
-  ('Tiny House', 'A tiny, bare-bones house tucked in a busy urban street. Small space, big opportunity.', 'single_family', 50000, 'urban', FALSE, 'Prefabs/Properties/TinyHouse', 'Sprites/Properties/tiny_house'),
-  ('Basic Family Home', 'A simple three-bedroom house in a quiet city neighborhood. Reliable and low maintenance.', 'single_family', 190000, 'urban', FALSE, 'Prefabs/Properties/BasicFamily', 'Sprites/Properties/basic_family'),
-  ('Modern City Home', 'A newly built modern home with clean architecture and quality finishes.', 'single_family', 480000, 'urban', FALSE, 'Prefabs/Properties/ModernHome', 'Sprites/Properties/modern_home');
+  ('Tiny House', 'A tiny, bare-bones house tucked in a busy urban street. Small space, big opportunity.', 'residential', 50000, 'urban', FALSE, 'Prefabs/Properties/TinyHouse', 'Sprites/Properties/tiny_house'),
+  ('Basic Family Home', 'A simple three-bedroom house in a quiet city neighborhood. Reliable and low maintenance.', 'residential', 190000, 'urban', FALSE, 'Prefabs/Properties/BasicFamily', 'Sprites/Properties/basic_family'),
+  ('Modern City Home', 'A newly built modern home with clean architecture and quality finishes.', 'residential', 480000, 'urban', FALSE, 'Prefabs/Properties/ModernHome', 'Sprites/Properties/modern_home');
 
 -- Seed QuizCategory
 INSERT INTO QuizCategory (name) VALUES
   ('Real Estate Basics'),
   ('Finance & Investment'),
-  ('Property Law');
 
 -- Seed Admin (replace HASHED_PASSWORD_HERE with a real bcrypt hash)
 INSERT INTO Admin (username, password_hash) VALUES
-  ('admin', 'HASHED_PASSWORD_HERE');
+  ('admin', '$2a$12$rdxRaVoJc7ByDxwTBobBSeQol7pU3ReVT5sjksQ22BB..ByO/kUOm');
 ```
 
 ---
