@@ -6,6 +6,7 @@ import {
   adminLogin,
   getPlayers,
   getPlayerById,
+  deletePlayer,
   getQuestions as adminGetQuestions,
   createQuestion,
   updateQuestion,
@@ -79,6 +80,8 @@ Bun.serve({
       const adminPlayerMatch = path.match(/^\/admin\/players\/(\d+)$/);
       if (method === "GET" && adminPlayerMatch)
         return getPlayerById(req, adminPlayerMatch[1]!);
+      if (method === "DELETE" && adminPlayerMatch)
+        return deletePlayer(req, adminPlayerMatch[1]!);
 
       const adminQuizMatch = path.match(/^\/admin\/quiz\/questions\/(\d+)$/);
       if (method === "PUT" && adminQuizMatch)

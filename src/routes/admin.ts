@@ -72,6 +72,24 @@ export async function getPlayerById(
   return Response.json(data);
 }
 
+export async function deletePlayer(
+  req: Request,
+  playerId: string
+): Promise<Response> {
+  const auth = authAdmin(req);
+  if (auth instanceof Response) return auth;
+
+  // Player's related rows (playerproperty, quizattempt, and everything
+  // hanging off them) are removed automatically via ON DELETE CASCADE.
+  const { error } = await supabase
+    .from("player")
+    .delete()
+    .eq("player_id", parseInt(playerId));
+
+  if (error) return Response.json({ error: error.message }, { status: 500 });
+  return Response.json({ success: true });
+}
+
 export async function getQuestions(req: Request): Promise<Response> {
   const auth = authAdmin(req);
   if (auth instanceof Response) return auth;
@@ -153,15 +171,41 @@ export async function updateQuestion(
   if (auth instanceof Response) return auth;
 
   const body = (await req.json()) as Record<string, unknown>;
-  // Options are managed separately; never write them onto the question row.
+  // Options live in their own table; pull them off the question row.
+  const options = body.options as
+    | { option_text: string; is_correct: boolean }[]
+    | undefined;
   delete body.options;
 
-  const { error } = await supabase
-    .from("quizquestion")
-    .update(body)
-    .eq("question_id", parseInt(questionId));
+  const qid = parseInt(questionId);
 
-  if (error) return Response.json({ error: error.message }, { status: 500 });
+  if (Object.keys(body).length > 0) {
+    const { error } = await supabase
+      .from("quizquestion")
+      .update(body)
+      .eq("question_id", qid);
+
+    if (error) return Response.json({ error: error.message }, { status: 500 });
+  }
+
+  // If options were supplied, replace the existing set (delete + reinsert).
+  if (Array.isArray(options)) {
+    await supabase.from("quizoption").delete().eq("question_id", qid);
+
+    if (options.length > 0) {
+      const optionRows = options.map((opt) => ({
+        question_id: qid,
+        option_text: opt.option_text,
+        is_correct: opt.is_correct,
+      }));
+      const { error: optError } = await supabase
+        .from("quizoption")
+        .insert(optionRows);
+      if (optError)
+        return Response.json({ error: optError.message }, { status: 500 });
+    }
+  }
+
   return Response.json({ success: true });
 }
 
