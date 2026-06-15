@@ -1,4 +1,4 @@
-import { signup, login } from "./routes/auth";
+import { signup, login, checkUsername } from "./routes/auth";
 import { getMe, updateMe } from "./routes/player";
 import { getProperties, buyProperty } from "./routes/properties";
 import { getCategories, getQuestions, submitAttempt } from "./routes/quiz";
@@ -49,6 +49,8 @@ Bun.serve({
       // ── Player Auth ─────────────────────────────
       if (method === "POST" && path === "/auth/signup") return signup(req);
       if (method === "POST" && path === "/auth/login") return login(req);
+      if (method === "GET" && path === "/auth/check-username")
+        return checkUsername(req);
 
       // ── Player Routes ────────────────────────────
       if (method === "GET" && path === "/player/me") return getMe(req);

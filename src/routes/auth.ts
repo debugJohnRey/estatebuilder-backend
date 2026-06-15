@@ -14,11 +14,11 @@ export async function signup(req: Request): Promise<Response> {
     return Response.json({ error: "All fields are required" }, { status: 400 });
   }
 
-  // Check if username already exists
+  // Check if username already exists (case-insensitive)
   const { data: existing } = await supabase
     .from("player")
     .select("player_id")
-    .eq("username", username)
+    .ilike("username", username)
     .maybeSingle();
 
   if (existing) {
@@ -50,6 +50,19 @@ export async function signup(req: Request): Promise<Response> {
       game_day: data.game_day,
     },
   });
+}
+
+export async function checkUsername(req: Request): Promise<Response> {
+  const url = new URL(req.url);
+  const username = (url.searchParams.get("username") ?? "").trim();
+  if (!username)
+    return Response.json({ error: "username is required" }, { status: 400 });
+  const { data } = await supabase
+    .from("player")
+    .select("player_id")
+    .ilike("username", username)
+    .maybeSingle();
+  return Response.json({ available: !data });
 }
 
 export async function login(req: Request): Promise<Response> {
