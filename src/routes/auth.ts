@@ -29,7 +29,7 @@ export async function signup(req: Request): Promise<Response> {
 
   const { data, error } = await supabase
     .from("player")
-    .insert({ username, password_hash, name, gender })
+    .insert({ username, password_hash, name, gender, cash_balance: 100000 })
     .select()
     .single();
 
@@ -81,7 +81,7 @@ export async function login(req: Request): Promise<Response> {
   const { data: player } = await supabase
     .from("player")
     .select("*")
-    .eq("username", username)
+    .ilike("username", username)
     .maybeSingle();
 
   if (!player) {
