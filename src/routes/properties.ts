@@ -43,7 +43,12 @@ export async function buyProperty(req: Request): Promise<Response> {
     .update({ cash_balance: player.cash_balance - property.base_price })
     .eq("player_id", auth.player_id);
 
-  // Insert PlayerProperty
+  // Insert PlayerProperty — stamp the real-time build timer (absolute timestamp,
+  // so the countdown survives app restarts). Rent only accrues once built.
+  const buildCompleteAt = new Date(
+    Date.now() + (property.build_time_seconds ?? 0) * 1000
+  ).toISOString();
+
   const { data: playerProperty, error: ppError } = await supabase
     .from("playerproperty")
     .insert({
@@ -53,6 +58,8 @@ export async function buyProperty(req: Request): Promise<Response> {
       current_value: property.base_price,
       status: "owned",
       game_day_purchased: player.game_day,
+      build_complete_at: buildCompleteAt,
+      last_rent_collected_at: buildCompleteAt,
     })
     .select()
     .single();

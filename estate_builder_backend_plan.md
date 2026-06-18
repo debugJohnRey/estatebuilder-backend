@@ -86,29 +86,51 @@ CREATE TABLE IF NOT EXISTS Player (
   last_saved_at TIMESTAMPTZ DEFAULT now()
 );
 
--- Property table
+-- Property table (catalog / template of buyable houses)
 CREATE TABLE IF NOT EXISTS Property (
-  property_id    SERIAL PRIMARY KEY,
-  name           TEXT NOT NULL,
-  description    TEXT,
-  type           TEXT CHECK (type IN ('residential', 'commercial', 'industrial', 'land')),
-  base_price     NUMERIC(15, 2) NOT NULL,
-  zone           TEXT CHECK (zone IN ('urban')),
-  is_developable BOOLEAN DEFAULT FALSE,
-  asset_ref      TEXT,
-  image_ref      TEXT
+  property_id        SERIAL PRIMARY KEY,
+  name               TEXT NOT NULL,
+  base_price         NUMERIC(15, 2) NOT NULL,            -- purchase cost
+  base_rent          NUMERIC(15, 2) NOT NULL DEFAULT 0,  -- rent PER tenant, per rent cycle
+  renters            INTEGER NOT NULL DEFAULT 1,         -- max tenant slots this house can hold
+  build_time_seconds INTEGER NOT NULL DEFAULT 0,         -- real-time build duration after purchase
+  is_developable     BOOLEAN DEFAULT FALSE,
+  asset_ref          TEXT,                               -- prefab path under Resources/
+  image_ref          TEXT                                -- sprite path
+);
+-- Removed (June 2026): description, type, zone — no longer used by the renting UI.
+
+-- PlayerProperty table (a house instance owned by a player)
+CREATE TABLE IF NOT EXISTS PlayerProperty (
+  player_property_id     SERIAL PRIMARY KEY,
+  player_id              INTEGER REFERENCES Player(player_id) ON DELETE CASCADE,
+  property_id            INTEGER REFERENCES Property(property_id) ON DELETE CASCADE,
+  purchase_price         NUMERIC(15, 2) NOT NULL,
+  current_value          NUMERIC(15, 2) NOT NULL,
+  status                 TEXT DEFAULT 'owned' CHECK (status IN ('owned', 'sold')),
+  game_day_purchased     INTEGER NOT NULL,
+  build_complete_at      TIMESTAMPTZ,   -- set at purchase = now() + Property.build_time_seconds; house is "building" until then
+  last_rent_collected_at TIMESTAMPTZ    -- basis for pooled rent accrual; initialised to build_complete_at
 );
 
--- PlayerProperty table
-CREATE TABLE IF NOT EXISTS PlayerProperty (
-  player_property_id SERIAL PRIMARY KEY,
-  player_id          INTEGER REFERENCES Player(player_id) ON DELETE CASCADE,
-  property_id        INTEGER REFERENCES Property(property_id) ON DELETE CASCADE,
-  purchase_price     NUMERIC(15, 2) NOT NULL,
-  current_value      NUMERIC(15, 2) NOT NULL,
-  status             TEXT DEFAULT 'owned' CHECK (status IN ('owned', 'sold')),
-  game_day_purchased INTEGER NOT NULL
+-- Tenant table (curated pool of renters; cosmetic identity only — every tenant pays the house's base_rent)
+CREATE TABLE IF NOT EXISTS Tenant (
+  tenant_id SERIAL PRIMARY KEY,
+  name      TEXT NOT NULL
 );
+
+-- PlayerPropertyTenant table (which tenants currently occupy which owned house)
+-- App rule: COUNT(*) per player_property_id must stay <= that house's Property.renters.
+CREATE TABLE IF NOT EXISTS PlayerPropertyTenant (
+  id                 SERIAL PRIMARY KEY,
+  player_property_id INTEGER REFERENCES PlayerProperty(player_property_id) ON DELETE CASCADE,
+  tenant_id          INTEGER REFERENCES Tenant(tenant_id) ON DELETE CASCADE,
+  accepted_at        TIMESTAMPTZ DEFAULT now(),
+  UNIQUE (player_property_id, tenant_id)
+);
+
+-- NOTE: the older RentContract table below (game-day monthly_rent) is LEGACY and unused —
+-- it is superseded by the Tenant / PlayerPropertyTenant tap-to-collect flow above.
 
 -- Upgrade table
 CREATE TABLE IF NOT EXISTS Upgrade (
@@ -198,6 +220,7 @@ CREATE TABLE IF NOT EXISTS QuizAttempt (
 -- Indexes
 CREATE INDEX idx_playerproperty_player_id ON PlayerProperty(player_id);
 CREATE INDEX idx_playerproperty_property_id ON PlayerProperty(property_id);
+CREATE INDEX idx_playerpropertytenant_player_property_id ON PlayerPropertyTenant(player_property_id);
 CREATE INDEX idx_playerpropertyupgrade_player_property_id ON PlayerPropertyUpgrade(player_property_id);
 CREATE INDEX idx_rentcontract_player_property_id ON RentContract(player_property_id);
 CREATE INDEX idx_transaction_player_property_id ON "Transaction"(player_property_id);
@@ -209,6 +232,76 @@ CREATE INDEX idx_transaction_game_day ON "Transaction"(game_day);
 
 ---
 
+### Renting & Build System (added June 2026)
+
+**Design summary**
+- `base_rent` is paid **per tenant**, so a house's income = `base_rent × (accepted tenants)`.
+- `renters` is the **max tenant slots**. A house starts **empty** and earns nothing until the player accepts tenants via the **Rent** button.
+- `build_time_seconds` is a **real-time** countdown. At purchase the server stamps `PlayerProperty.build_complete_at = now() + build_time_seconds`; the house is "building" (no tenants, no rent) until then. Survives app restarts since it's an absolute timestamp.
+- Rent **accrues over real time** and is **collected manually** (tap-to-collect). Accrual is pooled per house off `last_rent_collected_at`.
+- Tenants come from a curated `Tenant` pool — **cosmetic only** (name, no per-tenant stats). The applicant list is a random sample returned on demand and only persisted once accepted.
+- **Eviction** deletes the `PlayerPropertyTenant` row, freeing a slot; the tenant can reappear in future applicant lists.
+
+**Rent accrual formula** (server-authoritative, computed on collect)
+```
+RENT_PERIOD_SECONDS      = 60     // one full (base_rent × tenants) payout per minute
+RENT_MAX_ACCRUAL_SECONDS = 3600   // cap accrual at 60 minutes so offline players don't bank infinite cash
+
+built     = now >= build_complete_at
+tenants   = COUNT(PlayerPropertyTenant WHERE player_property_id = …)
+elapsed   = LEAST(now - GREATEST(last_rent_collected_at, build_complete_at), RENT_MAX_ACCRUAL_SECONDS)
+collected = base_rent * tenants * (elapsed / RENT_PERIOD_SECONDS)
+// on collect: credit player cash, then set last_rent_collected_at = now
+```
+
+**Migration for an EXISTING database** — run once in the Supabase SQL Editor (tables are lowercase at runtime):
+```sql
+-- Property: add the three new fields, drop the three unused ones
+ALTER TABLE property
+  ADD COLUMN IF NOT EXISTS base_rent          NUMERIC(15, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS renters            INTEGER NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS build_time_seconds INTEGER NOT NULL DEFAULT 0,
+  DROP COLUMN IF EXISTS description,
+  DROP COLUMN IF EXISTS type,
+  DROP COLUMN IF EXISTS zone;
+
+-- PlayerProperty: per-house build timer + rent accrual basis
+ALTER TABLE playerproperty
+  ADD COLUMN IF NOT EXISTS build_complete_at      TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS last_rent_collected_at TIMESTAMPTZ;
+
+-- Treat any already-owned houses as finished building so they aren't stuck "under construction"
+UPDATE playerproperty
+  SET build_complete_at = COALESCE(build_complete_at, now()),
+      last_rent_collected_at = COALESCE(last_rent_collected_at, now())
+  WHERE build_complete_at IS NULL;
+
+-- New tables for the tenant system
+CREATE TABLE IF NOT EXISTS Tenant (
+  tenant_id SERIAL PRIMARY KEY,
+  name      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS PlayerPropertyTenant (
+  id                 SERIAL PRIMARY KEY,
+  player_property_id INTEGER REFERENCES PlayerProperty(player_property_id) ON DELETE CASCADE,
+  tenant_id          INTEGER REFERENCES Tenant(tenant_id) ON DELETE CASCADE,
+  accepted_at        TIMESTAMPTZ DEFAULT now(),
+  UNIQUE (player_property_id, tenant_id)
+);
+CREATE INDEX IF NOT EXISTS idx_playerpropertytenant_player_property_id
+  ON PlayerPropertyTenant(player_property_id);
+
+-- Backfill rent/slots/build-time onto the existing seeded houses
+UPDATE property SET base_rent =  800, renters = 1, build_time_seconds = 120 WHERE name = 'Tiny House';
+UPDATE property SET base_rent =  900, renters = 5, build_time_seconds = 270 WHERE name = 'Basic Family Home';
+UPDATE property SET base_rent = 1200, renters = 3, build_time_seconds = 330 WHERE name = 'Modern City Home';
+
+-- Then seed the Tenant pool from Step 3 (only once).
+```
+> The new tenant routes (`/player/me/properties/...`) are specced in the **API Reference** below; the backend route code is implemented in a later step.
+
+---
+
 ### Step 3 — Seed static data
 
 Run this in the SQL Editor to pre-populate Properties and a default admin account.
@@ -216,11 +309,22 @@ Run this in the SQL Editor to pre-populate Properties and a default admin accoun
 > **Important:** Replace `HASHED_PASSWORD_HERE` with an actual bcrypt hash. Generate one at [bcrypt-generator.com](https://bcrypt-generator.com) or via a script before inserting.
 
 ```sql
--- Seed Properties
-INSERT INTO Property (name, description, type, base_price, zone, is_developable, asset_ref, image_ref) VALUES
-  ('Tiny House', 'A tiny, bare-bones house tucked in a busy urban street. Small space, big opportunity.', 'residential', 50000, 'urban', FALSE, 'Prefabs/Properties/TinyHouse', 'Sprites/Properties/tiny_house'),
-  ('Basic Family Home', 'A simple three-bedroom house in a quiet city neighborhood. Reliable and low maintenance.', 'residential', 190000, 'urban', FALSE, 'Prefabs/Properties/BasicFamily', 'Sprites/Properties/basic_family'),
-  ('Modern City Home', 'A newly built modern home with clean architecture and quality finishes.', 'residential', 480000, 'urban', FALSE, 'Prefabs/Properties/ModernHome', 'Sprites/Properties/modern_home');
+-- Seed Properties  (base_rent is PER tenant; build_time_seconds is real-time)
+INSERT INTO Property (name, base_price, base_rent, renters, build_time_seconds, is_developable, asset_ref, image_ref) VALUES
+  ('Tiny House',         50000,  800, 1, 120, FALSE, 'Prefabs/Properties/TinyHouse',   'Sprites/Properties/tiny_house'),
+  ('Basic Family Home', 190000,  900, 5, 270, FALSE, 'Prefabs/Properties/BasicFamily', 'Sprites/Properties/basic_family'),
+  ('Modern City Home',  480000, 1200, 3, 330, FALSE, 'Prefabs/Properties/ModernHome',  'Sprites/Properties/modern_home');
+
+-- Seed Tenants (cosmetic pool — applicants are drawn at random from this list)
+INSERT INTO Tenant (name) VALUES
+  ('Maria Santos'),
+  ('Jose Reyes'),
+  ('Anna Cruz'),
+  ('Mark dela Peña'),
+  ('Liza Garcia'),
+  ('Paolo Mendoza'),
+  ('Grace Lim'),
+  ('Ramon Bautista');
 
 -- Seed QuizCategory
 INSERT INTO QuizCategory (name) VALUES
@@ -539,7 +643,11 @@ export async function buyProperty(req: Request): Promise<Response> {
     .update({ cash_balance: player.cash_balance - property.base_price })
     .eq("player_id", auth.player_id);
 
-  // Insert PlayerProperty
+  // Insert PlayerProperty — stamp the real-time build timer (absolute timestamp)
+  const buildCompleteAt = new Date(
+    Date.now() + property.build_time_seconds * 1000
+  ).toISOString();
+
   const { data: playerProperty } = await supabase
     .from("PlayerProperty")
     .insert({
@@ -549,6 +657,8 @@ export async function buyProperty(req: Request): Promise<Response> {
       current_value: property.base_price,
       status: "owned",
       game_day_purchased: player.game_day,
+      build_complete_at: buildCompleteAt,
+      last_rent_collected_at: buildCompleteAt, // rent starts accruing once built
     })
     .select()
     .single();
@@ -894,6 +1004,11 @@ bun run src/index.ts
 | `PUT` | `/player/me` | `{ cash_balance?, net_worth?, game_day? }` | `{ success }` |
 | `GET` | `/properties` | — | Array of properties |
 | `POST` | `/player/me/buy` | `{ property_id }` | `{ success, player_property_id }` |
+| `GET` | `/player/me/properties` | — | Owned houses w/ build status + collectible rent |
+| `GET` | `/player/me/properties/:id/applicants` | — | Random available tenants (house must be built) |
+| `POST` | `/player/me/properties/:id/accept` | `{ tenant_id }` | `{ success }` — seats a tenant (enforces `renters` capacity) |
+| `POST` | `/player/me/properties/:id/evict` | `{ tenant_id }` | `{ success }` — frees a slot |
+| `POST` | `/player/me/properties/:id/collect` | — | `{ collected, cash_balance }` — credit accrued rent |
 | `GET` | `/quiz/categories` | — | Array of categories |
 | `GET` | `/quiz/questions/:categoryId` | — | Array of questions with options |
 | `POST` | `/quiz/attempt` | `{ question_id, selected_option_id }` | `{ is_correct, explanation }` |

@@ -1,6 +1,13 @@
 import { signup, login, checkUsername } from "./routes/auth";
 import { getMe, updateMe } from "./routes/player";
 import { getProperties, buyProperty } from "./routes/properties";
+import {
+  getOwnedProperties,
+  getApplicants,
+  acceptTenant,
+  evictTenant,
+  collectRent,
+} from "./routes/rentals";
 import { getCategories, getQuestions, submitAttempt } from "./routes/quiz";
 import {
   adminLogin,
@@ -60,6 +67,23 @@ Bun.serve({
       if (method === "GET" && path === "/properties") return getProperties(req);
       if (method === "POST" && path === "/player/me/buy")
         return buyProperty(req);
+
+      // ── Renting: owned houses, tenants, rent collection ──
+      if (method === "GET" && path === "/player/me/properties")
+        return getOwnedProperties(req);
+
+      const ownedMatch = path.match(/^\/player\/me\/properties\/(\d+)\/(\w+)$/);
+      if (ownedMatch) {
+        const [, ppId, action] = ownedMatch;
+        if (method === "GET" && action === "applicants")
+          return getApplicants(req, ppId!);
+        if (method === "POST" && action === "accept")
+          return acceptTenant(req, ppId!);
+        if (method === "POST" && action === "evict")
+          return evictTenant(req, ppId!);
+        if (method === "POST" && action === "collect")
+          return collectRent(req, ppId!);
+      }
 
       // ── Quiz ─────────────────────────────────────
       if (method === "GET" && path === "/quiz/categories")
