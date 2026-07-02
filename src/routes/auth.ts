@@ -14,22 +14,26 @@ export async function signup(req: Request): Promise<Response> {
     return Response.json({ error: "All fields are required" }, { status: 400 });
   }
 
-  // Check if username already exists (case-insensitive)
+  // Emails are the login identifier: store them canonically (trimmed, lowercased)
+  // so a row is never duplicated by case and stored values stay clean.
+  const email = username.trim().toLowerCase();
+
+  // Check if the email is already registered (case-insensitive)
   const { data: existing } = await supabase
     .from("player")
     .select("player_id")
-    .ilike("username", username)
+    .ilike("username", email)
     .maybeSingle();
 
   if (existing) {
-    return Response.json({ error: "Username already taken" }, { status: 409 });
+    return Response.json({ error: "Email already registered" }, { status: 409 });
   }
 
   const password_hash = await bcrypt.hash(password, 10);
 
   const { data, error } = await supabase
     .from("player")
-    .insert({ username, password_hash, name, gender, cash_balance: 100000 })
+    .insert({ username: email, password_hash, name, gender, cash_balance: 100000 })
     .select()
     .single();
 
@@ -54,13 +58,13 @@ export async function signup(req: Request): Promise<Response> {
 
 export async function checkUsername(req: Request): Promise<Response> {
   const url = new URL(req.url);
-  const username = (url.searchParams.get("username") ?? "").trim();
-  if (!username)
+  const email = (url.searchParams.get("username") ?? "").trim().toLowerCase();
+  if (!email)
     return Response.json({ error: "username is required" }, { status: 400 });
   const { data } = await supabase
     .from("player")
     .select("player_id")
-    .ilike("username", username)
+    .ilike("username", email)
     .maybeSingle();
   return Response.json({ available: !data });
 }
@@ -73,20 +77,22 @@ export async function login(req: Request): Promise<Response> {
 
   if (!username || !password) {
     return Response.json(
-      { error: "Username and password are required" },
+      { error: "Email and password are required" },
       { status: 400 }
     );
   }
 
+  const email = username.trim().toLowerCase();
+
   const { data: player } = await supabase
     .from("player")
     .select("*")
-    .ilike("username", username)
+    .ilike("username", email)
     .maybeSingle();
 
   if (!player) {
     return Response.json(
-      { error: "Invalid username or password" },
+      { error: "Invalid email or password" },
       { status: 401 }
     );
   }
@@ -95,7 +101,7 @@ export async function login(req: Request): Promise<Response> {
 
   if (!valid) {
     return Response.json(
-      { error: "Invalid username or password" },
+      { error: "Invalid email or password" },
       { status: 401 }
     );
   }

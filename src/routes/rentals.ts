@@ -9,6 +9,7 @@ const APPLICANT_SAMPLE = 5; // how many random applicants the Rent panel offers
 type OwnedHouse = {
   player_property_id: number;
   player_id: number;
+  plot_id: number | null;
   status: string;
   build_complete_at: string | null;
   last_rent_collected_at: string | null;
@@ -112,6 +113,7 @@ export async function getOwnedProperties(req: Request): Promise<Response> {
     const info = rentInfo(h);
     return {
       player_property_id: h.player_property_id,
+      plot_id: h.plot_id,
       name: h.property?.name ?? null,
       image_ref: h.property?.image_ref ?? null,
       base_rent: Number(h.property?.base_rent ?? 0),

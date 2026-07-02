@@ -11,7 +11,14 @@ export async function buyProperty(req: Request): Promise<Response> {
   const auth = authPlayer(req);
   if (auth instanceof Response) return auth;
 
-  const { property_id } = (await req.json()) as { property_id?: number };
+  const { property_id, plot_id } = (await req.json()) as {
+    property_id?: number;
+    plot_id?: number;
+  };
+  if (!property_id)
+    return Response.json({ error: "property_id is required" }, { status: 400 });
+  if (!plot_id)
+    return Response.json({ error: "plot_id is required" }, { status: 400 });
 
   // Get property price
   const { data: property } = await supabase
@@ -22,6 +29,26 @@ export async function buyProperty(req: Request): Promise<Response> {
 
   if (!property)
     return Response.json({ error: "Property not found" }, { status: 404 });
+
+  // The player must own the plot, and it must be empty, before building.
+  const { data: ownsPlot } = await supabase
+    .from("playerplot")
+    .select("player_plot_id")
+    .eq("player_id", auth.player_id)
+    .eq("plot_id", plot_id)
+    .maybeSingle();
+  if (!ownsPlot)
+    return Response.json({ error: "You don't own this plot" }, { status: 403 });
+
+  const { data: occupied } = await supabase
+    .from("playerproperty")
+    .select("player_property_id")
+    .eq("player_id", auth.player_id)
+    .eq("plot_id", plot_id)
+    .eq("status", "owned")
+    .maybeSingle();
+  if (occupied)
+    return Response.json({ error: "This plot already has a house" }, { status: 409 });
 
   // Get player cash
   const { data: player } = await supabase
@@ -54,6 +81,7 @@ export async function buyProperty(req: Request): Promise<Response> {
     .insert({
       player_id: auth.player_id,
       property_id,
+      plot_id,
       purchase_price: property.base_price,
       current_value: property.base_price,
       status: "owned",

@@ -100,17 +100,34 @@ CREATE TABLE IF NOT EXISTS Property (
 );
 -- Removed (June 2026): description, type, zone — no longer used by the renting UI.
 
+-- Plot table (catalog of buildable land spots; each maps to a fixed scene location via plot_id)
+CREATE TABLE IF NOT EXISTS Plot (
+  plot_id    SERIAL PRIMARY KEY,
+  name       TEXT NOT NULL,
+  land_price NUMERIC(15, 2) NOT NULL DEFAULT 0
+);
+
 -- PlayerProperty table (a house instance owned by a player)
 CREATE TABLE IF NOT EXISTS PlayerProperty (
   player_property_id     SERIAL PRIMARY KEY,
   player_id              INTEGER REFERENCES Player(player_id) ON DELETE CASCADE,
   property_id            INTEGER REFERENCES Property(property_id) ON DELETE CASCADE,
+  plot_id                INTEGER REFERENCES Plot(plot_id) ON DELETE SET NULL,  -- which land spot this house sits on
   purchase_price         NUMERIC(15, 2) NOT NULL,
   current_value          NUMERIC(15, 2) NOT NULL,
   status                 TEXT DEFAULT 'owned' CHECK (status IN ('owned', 'sold')),
   game_day_purchased     INTEGER NOT NULL,
   build_complete_at      TIMESTAMPTZ,   -- set at purchase = now() + Property.build_time_seconds; house is "building" until then
   last_rent_collected_at TIMESTAMPTZ    -- basis for pooled rent accrual; initialised to build_complete_at
+);
+
+-- PlayerPlot table (which plots a player owns; ownership is per player, so each player's world is independent)
+CREATE TABLE IF NOT EXISTS PlayerPlot (
+  player_plot_id SERIAL PRIMARY KEY,
+  player_id      INTEGER REFERENCES Player(player_id) ON DELETE CASCADE,
+  plot_id        INTEGER REFERENCES Plot(plot_id) ON DELETE CASCADE,
+  purchased_at   TIMESTAMPTZ DEFAULT now(),
+  UNIQUE (player_id, plot_id)
 );
 
 -- Tenant table (curated pool of renters; cosmetic identity only — every tenant pays the house's base_rent)
@@ -221,6 +238,7 @@ CREATE TABLE IF NOT EXISTS QuizAttempt (
 CREATE INDEX idx_playerproperty_player_id ON PlayerProperty(player_id);
 CREATE INDEX idx_playerproperty_property_id ON PlayerProperty(property_id);
 CREATE INDEX idx_playerpropertytenant_player_property_id ON PlayerPropertyTenant(player_property_id);
+CREATE INDEX idx_playerplot_player_id ON PlayerPlot(player_id);
 CREATE INDEX idx_playerpropertyupgrade_player_property_id ON PlayerPropertyUpgrade(player_property_id);
 CREATE INDEX idx_rentcontract_player_property_id ON RentContract(player_property_id);
 CREATE INDEX idx_transaction_player_property_id ON "Transaction"(player_property_id);
@@ -302,6 +320,49 @@ UPDATE property SET base_rent = 1200, renters = 3, build_time_seconds = 330 WHER
 
 ---
 
+### Plots / Land Ownership (added June 2026)
+
+**Design summary**
+- The world has a fixed set of buildable **plots** (3 for now), each a row in the `Plot` catalog with a flat `land_price` (default ₱25,000 — can be set per-plot later).
+- Two-step flow: the player **buys the plot first** (`PlayerPlot`), then **builds a house on it**. An empty unowned plot shows "Buy Plot"; an owned empty plot shows "Build House".
+- Each Unity `PlotTrigger` carries a stable `plotId` that maps to its `Plot` row, so the server knows which physical spot it is. Owned plots + houses are reloaded and re-placed on game start (this also closes the existing "houses don't persist on restart" gap).
+- Ownership is **per player** — each player's world is independent — so `PlayerPlot` is `UNIQUE (player_id, plot_id)`.
+
+**Buying a house now requires a plot.** `POST /player/me/buy` takes `{ property_id, plot_id }` and validates, in order:
+1. the player **owns** `plot_id` (a row exists in `PlayerPlot`),
+2. that plot is **empty** (no `PlayerProperty` with `status = 'owned'` and that `plot_id`),
+3. the player has **enough cash** for the house.
+On success the `PlayerProperty` is stamped with `plot_id` (plus the build timer from the renting system).
+
+**Migration for an EXISTING database** — run once in the Supabase SQL Editor:
+```sql
+-- New land tables
+CREATE TABLE IF NOT EXISTS Plot (
+  plot_id    SERIAL PRIMARY KEY,
+  name       TEXT NOT NULL,
+  land_price NUMERIC(15, 2) NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS PlayerPlot (
+  player_plot_id SERIAL PRIMARY KEY,
+  player_id      INTEGER REFERENCES Player(player_id) ON DELETE CASCADE,
+  plot_id        INTEGER REFERENCES Plot(plot_id) ON DELETE CASCADE,
+  purchased_at   TIMESTAMPTZ DEFAULT now(),
+  UNIQUE (player_id, plot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_playerplot_player_id ON PlayerPlot(player_id);
+
+-- Tie a built house to the plot it sits on
+ALTER TABLE playerproperty
+  ADD COLUMN IF NOT EXISTS plot_id INTEGER REFERENCES Plot(plot_id) ON DELETE SET NULL;
+
+-- Seed the 3 plots (run ONCE) — flat land price 25,000
+INSERT INTO Plot (name, land_price) VALUES
+  ('Plot 1', 25000), ('Plot 2', 25000), ('Plot 3', 25000);
+```
+> The new plot routes (`/plots`, `/player/me/plots/buy`) and the updated `buyProperty` validation are implemented in a later step.
+
+---
+
 ### Step 3 — Seed static data
 
 Run this in the SQL Editor to pre-populate Properties and a default admin account.
@@ -325,6 +386,12 @@ INSERT INTO Tenant (name) VALUES
   ('Paolo Mendoza'),
   ('Grace Lim'),
   ('Ramon Bautista');
+
+-- Seed Plots (3 buildable land spots; flat land price for now)
+INSERT INTO Plot (name, land_price) VALUES
+  ('Plot 1', 25000),
+  ('Plot 2', 25000),
+  ('Plot 3', 25000);
 
 -- Seed QuizCategory
 INSERT INTO QuizCategory (name) VALUES
@@ -1003,7 +1070,9 @@ bun run src/index.ts
 | `GET` | `/player/me` | — | Player object |
 | `PUT` | `/player/me` | `{ cash_balance?, net_worth?, game_day? }` | `{ success }` |
 | `GET` | `/properties` | — | Array of properties |
-| `POST` | `/player/me/buy` | `{ property_id }` | `{ success, player_property_id }` |
+| `GET` | `/plots` | — | All plots + which the player owns |
+| `POST` | `/player/me/plots/buy` | `{ plot_id }` | `{ success }` — buy land |
+| `POST` | `/player/me/buy` | `{ property_id, plot_id }` | `{ success, player_property_id }` — build on an owned, empty plot |
 | `GET` | `/player/me/properties` | — | Owned houses w/ build status + collectible rent |
 | `GET` | `/player/me/properties/:id/applicants` | — | Random available tenants (house must be built) |
 | `POST` | `/player/me/properties/:id/accept` | `{ tenant_id }` | `{ success }` — seats a tenant (enforces `renters` capacity) |

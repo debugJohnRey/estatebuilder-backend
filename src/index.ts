@@ -1,6 +1,7 @@
 import { signup, login, checkUsername } from "./routes/auth";
 import { getMe, updateMe } from "./routes/player";
 import { getProperties, buyProperty } from "./routes/properties";
+import { getPlots, buyPlot } from "./routes/plots";
 import {
   getOwnedProperties,
   getApplicants,
@@ -67,6 +68,11 @@ Bun.serve({
       if (method === "GET" && path === "/properties") return getProperties(req);
       if (method === "POST" && path === "/player/me/buy")
         return buyProperty(req);
+
+      // ── Plots / land ─────────────────────────────
+      if (method === "GET" && path === "/plots") return getPlots(req);
+      if (method === "POST" && path === "/player/me/plots/buy")
+        return buyPlot(req);
 
       // ── Renting: owned houses, tenants, rent collection ──
       if (method === "GET" && path === "/player/me/properties")
